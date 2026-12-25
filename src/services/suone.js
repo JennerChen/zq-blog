@@ -13,13 +13,13 @@ const request = url => {
 
 export const getBalance = async accessToken => {
   return await request(
-    'https://api.d1jiema.com/zc/data.php?code=leftAmount&token=' + accessToken
+    'https://api.uomsg.com/zc/data.php?code=leftAmount&token=' + accessToken
   )
 }
 
 export const getCode = async (accessToken, phone) => {
   return await request(
-    `https://api.d1jiema.com/zc/data.php?code=getMsg&token=${accessToken}&phone=${phone}&keyWord=` +
+    `https://api.uomsg.com/zc/data.php?code=getMsg&token=${accessToken}&phone=${phone}&keyWord=` +
       MSG_KEY_WORD
   )
 }
@@ -28,7 +28,7 @@ export const getPhoneInfo = async (accessToken, phone) => {
   let pPair = phone ? `&phone=${phone}` : ''
 
   return await request(
-    'https://api.d1jiema.com/zc/data.php?code=getPhone&token=' +
+    'https://api.uomsg.com/zc/data.php?code=getPhone&token=' +
       accessToken +
       '&keyWord=' +
       MSG_KEY_WORD +
