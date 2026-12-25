@@ -5,6 +5,7 @@ import * as SUONE_API from '../../services/suone'
 
 const AUTO_SYNC_KEY = 'suoneAutoSync'
 const POLL_DELAY = 5000
+const AUTO_SYNC_TIMEOUT = 60000
 
 const findVerificationCode = result => {
   if (typeof result !== 'string') return null
@@ -301,6 +302,8 @@ export default ({ accessToken }) => {
   const [copyState, setCopyState] = useState('')
   const autoSyncRef = useRef(false)
   const pollTimerRef = useRef(null)
+  const syncTimeoutRef = useRef(null)
+  const syncDeadlineRef = useRef(0)
   const copyTimerRef = useRef(null)
   const querySessionRef = useRef(0)
   const queryContextRef = useRef(null)
@@ -308,7 +311,10 @@ export default ({ accessToken }) => {
 
   const stopPolling = useCallback(() => {
     clearTimeout(pollTimerRef.current)
+    clearTimeout(syncTimeoutRef.current)
     pollTimerRef.current = null
+    syncTimeoutRef.current = null
+    syncDeadlineRef.current = 0
     querySessionRef.current += 1
     queryContextRef.current = null
     setPolling(false)
@@ -316,6 +322,36 @@ export default ({ accessToken }) => {
     setNextQueryAt(0)
     setCountdown(0)
   }, [])
+
+  const expireAutoSync = useCallback(() => {
+    autoSyncRef.current = false
+    setAutoSync(false)
+    stopPolling()
+    try {
+      localStorage.setItem(AUTO_SYNC_KEY, 'false')
+    } catch (e) {
+      console.error(e)
+    }
+  }, [stopPolling])
+
+  const startSyncTimeout = useCallback(
+    session => {
+      clearTimeout(syncTimeoutRef.current)
+      syncDeadlineRef.current = Date.now() + AUTO_SYNC_TIMEOUT
+      syncTimeoutRef.current = setTimeout(() => {
+        if (
+          mountedRef.current &&
+          session === querySessionRef.current &&
+          autoSyncRef.current &&
+          queryContextRef.current &&
+          !queryContextRef.current.complete
+        ) {
+          expireAutoSync()
+        }
+      }, AUTO_SYNC_TIMEOUT)
+    },
+    [expireAutoSync]
+  )
 
   useEffect(() => {
     try {
@@ -336,6 +372,8 @@ export default ({ accessToken }) => {
       querySessionRef.current += 1
       queryContextRef.current = null
       clearTimeout(pollTimerRef.current)
+      clearTimeout(syncTimeoutRef.current)
+      syncDeadlineRef.current = 0
       clearTimeout(copyTimerRef.current)
     }
   }, [accessToken, stopPolling])
@@ -386,8 +424,20 @@ export default ({ accessToken }) => {
 
   const getCode = useCallback(
     async function query(phone, session, manual = false) {
-      const isCurrent = () =>
-        mountedRef.current && session === querySessionRef.current
+      const isCurrent = () => {
+        if (!mountedRef.current || session !== querySessionRef.current) {
+          return false
+        }
+        if (
+          autoSyncRef.current &&
+          syncDeadlineRef.current &&
+          Date.now() >= syncDeadlineRef.current
+        ) {
+          expireAutoSync()
+          return false
+        }
+        return true
+      }
       if (!isCurrent()) return
       const context = queryContextRef.current
       context.pending = true
@@ -401,7 +451,12 @@ export default ({ accessToken }) => {
         const verification = findVerificationCode(text)
         setCheckResult(text || '暂未收到验证码')
         context.complete = Boolean(verification)
-        if (verification) setPolling(false)
+        if (verification) {
+          setPolling(false)
+          clearTimeout(syncTimeoutRef.current)
+          syncTimeoutRef.current = null
+          syncDeadlineRef.current = 0
+        }
         if (text && (manual || verification)) {
           tapPhone(phone, session).catch(error => console.error(error))
         }
@@ -413,18 +468,22 @@ export default ({ accessToken }) => {
           context.pending = false
           setQuerying(false)
           if (autoSyncRef.current && !context.complete) {
-            setCountdown(POLL_DELAY / 1000)
-            setNextQueryAt(Date.now() + POLL_DELAY)
+            const delay = Math.min(
+              POLL_DELAY,
+              syncDeadlineRef.current - Date.now()
+            )
+            setCountdown(Math.ceil(delay / 1000))
+            setNextQueryAt(Date.now() + delay)
             setPolling(true)
             pollTimerRef.current = setTimeout(
               () => query(phone, session),
-              POLL_DELAY
+              delay
             )
           }
         }
       }
     },
-    [accessToken, tapPhone]
+    [accessToken, tapPhone, expireAutoSync]
   )
 
   const handleQuery = () => {
@@ -438,6 +497,7 @@ export default ({ accessToken }) => {
       pending: false,
       complete: false,
     }
+    if (autoSyncRef.current) startSyncTimeout(session)
     getCode(targetPhone, session, true)
   }
 
@@ -452,7 +512,13 @@ export default ({ accessToken }) => {
     }
     clearTimeout(pollTimerRef.current)
     pollTimerRef.current = null
+    clearTimeout(syncTimeoutRef.current)
+    syncTimeoutRef.current = null
+    syncDeadlineRef.current = 0
     const context = queryContextRef.current
+    if (enabled && context && !context.complete) {
+      startSyncTimeout(context.session)
+    }
     setPolling(Boolean(enabled && context && !context.complete))
     setNextQueryAt(0)
     setCountdown(0)
